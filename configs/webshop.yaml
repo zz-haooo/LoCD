@@ -1,0 +1,100 @@
+# WebShop, episode level, Qwen3-8B (non-thinking), 1 node x 8 GPUs.
+# The judge service (port 19876) is started automatically.
+name: locd-webshop
+services: [webshop_judge]
+env:
+  WEBSHOP_JUDGE_PORT: "19876"          # the Ray workers' judge client uses this default
+  WEBSHOP_JUDGE_WORKERS: "8"
+overrides:
+  # -------------------------------------------------------------------- data
+  data.train_files: "{DATA_DIR}/webshop_task_off_train.parquet"
+  data.val_files: "{DATA_DIR}/webshop_task_off_dev.parquet"
+  data.prompt_key: content
+  data.train_batch_size: "32"          # 32 goals x 1 episode per step
+  data.val_batch_size: "1"
+  data.truncation: left
+  data.no_think: "True"                # non-thinking chat template
+  data.max_prompt_length: "12288"      # observation history
+  data.max_response_length: "512"
+
+  # ------------------------------------------------------------------ method
+  # Won episodes -> one-hot CE on a few steps; failed episodes -> attribution
+  # against the site's purchase report, the flagged step is redone with the hint.
+  trainer.webshop_episode: "True"
+  # outcome: keep a correction only if replaying the episode from it scores higher.
+  trainer.webshop_ep_corr_filter: outcome
+  # episode knobs (defaults in ppo_trainer.yaml): max_steps 10, max_flags 3,
+  # flags_per_ep 2, pos_success 2
+  trainer.method: locd
+  trainer.stage: consolidate
+  trainer.pi_mode: experience          # no per-example reference text anywhere
+  trainer.teacher_mode: fixed          # teacher = frozen initial weights
+  trainer.on_policy_merge: "True"      # attribute the STUDENT's rollout
+  trainer.generate_off_policy: "False"
+  trainer.skip_reward: "True"          # routing uses the judge, not a reward model
+  trainer.routing_mode: verified
+  trainer.correct_mode: sft             # agent episode builders support sft only
+  trainer.include_failed: "True"
+  trainer.branch_lambda_reweight: "True"
+  trainer.hint_injection: user_turn
+  trainer.rewrite_inject_hint: "True"
+  trainer.rewrite_share_cue: "True"
+  trainer.attr_counterfactual_filter: "False"
+  trainer.rewrite_ppo_clip_eps: "0.8"
+  trainer.rewrite_truncation: full     # a correction is one whole step
+  trainer.rewrite_quote_len_factor: "2.5"     # unused under truncation=full
+
+  # -------------------------------------------------------------------- loss
+  trainer.rewrite_loss: fkl
+  actor_rollout_ref.actor.kl_direction: forward
+  actor_rollout_ref.actor.kl_token_clip: "1"
+  actor_rollout_ref.actor.kl_token_clip_min: "null"
+  actor_rollout_ref.actor.use_kl_loss: "True"
+  actor_rollout_ref.actor.kl_loss_type: full
+  actor_rollout_ref.actor.kl_topk: "256"
+  actor_rollout_ref.actor.kl_renorm_topk: "True"
+  actor_rollout_ref.actor.kl_merge_indice: "True"
+
+  # ------------------------------------------------------------------- model
+  actor_rollout_ref.model.path: "{MODEL}"             # Qwen3-8B
+  actor_rollout_ref.model.ref_model_path: "{MODEL}"   # teacher = same weights, frozen
+  actor_rollout_ref.model.use_remove_padding: "True"
+  actor_rollout_ref.model.enable_gradient_checkpointing: "True"
+
+  # ---------------------------------------------- optimisation / FSDP (offloaded)
+  actor_rollout_ref.actor.optim.lr: 1e-6
+  actor_rollout_ref.actor.grad_clip: "0.5"
+  actor_rollout_ref.actor.use_dynamic_bsz: "True"
+  actor_rollout_ref.actor.ulysses_sequence_parallel_size: "1"
+  actor_rollout_ref.actor.fsdp_config.param_offload: "True"
+  actor_rollout_ref.actor.fsdp_config.optimizer_offload: "True"
+  actor_rollout_ref.actor.checkpoint.save_contents: "['model','extra']"
+  actor_rollout_ref.ref.fsdp_config.param_offload: "True"
+
+  # ----------------------------------------------------------------- rollout
+  actor_rollout_ref.rollout.name: vllm
+  actor_rollout_ref.rollout.tensor_model_parallel_size: "1"
+  actor_rollout_ref.rollout.n: "1"
+  actor_rollout_ref.rollout.temperature: "1.0"
+  actor_rollout_ref.rollout.top_p: "0.95"
+  actor_rollout_ref.rollout.top_k: "20"
+  actor_rollout_ref.rollout.max_model_len: "12800"
+  actor_rollout_ref.rollout.gpu_memory_utilization: "0.5"
+  actor_rollout_ref.rollout.enforce_eager: "True"
+  actor_rollout_ref.rollout.free_cache_engine: "True"
+  actor_rollout_ref.rollout.enable_sleep_hack: "True"
+
+  # ---------------------------------------------------------------- schedule
+  trainer.total_epochs: "2"
+  trainer.total_training_steps: "240"
+  trainer.save_freq: "40"              # eval grid on dev, best checkpoint on test
+  trainer.val_before_train: "False"
+  trainer.test_freq: "10000000000"     # no in-loop validation; evaluation is offline
+  trainer.critic_warmup: "0"
+  trainer.n_gpus_per_node: "8"
+  trainer.nnodes: "1"
+  trainer.logger: "['console']"
+  trainer.project_name: locd
+  trainer.default_hdfs_dir: "null"
+  trainer.experiment_name: "{EXP}"
+  trainer.default_local_dir: "{OUT_DIR}/{EXP}"

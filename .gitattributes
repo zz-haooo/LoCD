@@ -1,0 +1,12 @@
+# Keep our own sources LF so the shell scripts run on Linux regardless of the
+# platform they were committed from. Vendored trees (verl/, third_party/) keep
+# whatever line endings upstream uses.
+locd/**        text eol=lf
+configs/**     text eol=lf
+*.md           text eol=lf
+requirements.txt   text eol=lf
+local.env.example  text eol=lf
+.gitignore     text eol=lf
+
+verl/**         -text
+third_party/**  -text

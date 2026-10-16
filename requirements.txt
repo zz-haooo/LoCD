@@ -1,0 +1,42 @@
+# Training / evaluation environment (python 3.10, CUDA 12.8).
+# Versions are the ones every reported run used. Install the vendored verl
+# fork on top:  pip install -r requirements.txt && pip install -e verl
+#
+# torch is the cu128 build:
+#   pip install torch==2.8.0 --index-url https://download.pytorch.org/whl/cu128
+#
+# WebShop's simulator (pyserini + JVM + spaCy en_core_web_lg) lives in a
+# SEPARATE environment -- see README "Setup".
+torch==2.8.0
+vllm==0.11.0
+transformers==4.56.1
+flash-attn==2.8.3
+ray==2.55.1
+hydra-core==1.3.2
+omegaconf==2.3.0
+tensordict==0.8.3
+accelerate==1.13.0
+peft==0.19.1
+liger-kernel==0.8.0
+codetiming==1.4.0
+dill==0.3.8
+pybind11==3.0.4
+safetensors==0.5.3
+huggingface-hub==0.36.2
+datasets==4.8.4
+pandas==2.3.3
+pyarrow==24.0.0
+numpy==1.26.4
+PyYAML==6.0.3
+tqdm==4.67.3
+psutil==7.2.2
+requests==2.34.2
+wandb==0.27.0
+# math verifier
+math-verify==0.8.0
+latex2sympy2-extended==1.10.2
+sympy==1.14.0
+pylatexenc==2.10
+
+# ALFWorld only (also needs the `alfworld` package and its game data):
+# textworld[pddl]==1.7.0

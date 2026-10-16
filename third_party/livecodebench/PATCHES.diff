@@ -1,0 +1,139 @@
+diff --git lcb_runner/evaluation/compute_code_generation_metrics.py lcb_runner/evaluation/compute_code_generation_metrics.py
+index b8de33e..c3b9a18 100644
+--- lcb_runner/evaluation/compute_code_generation_metrics.py
++++ lcb_runner/evaluation/compute_code_generation_metrics.py
+@@ -39,17 +39,37 @@ def check_correctness(sample, generation, timeout, debug=True):
+         args=(sample, generation, debug, result, metadata_list, timeout),
+     )
+     p.start()
+-    p.join(
+-        timeout=(timeout + 1) * len(json.loads(sample["input_output"])["inputs"]) + 5
+-    )
++
++    # ---- opsd hardening (host OOM guard) ----------------------------------
++    # The original global join budget was (timeout+1)*n_tests+5. With the
++    # reinforced test set (p50 = 30 tests/problem, up to 100+) a single
++    # runaway submission could legally run for 30-60+ minutes before
++    # p.kill() -- the 03:36-03:57 window that ate 218G -> 1898G.
++    # Cap the per-generation wall clock (env-tunable, default 600s). The
++    # judge child additionally gets RLIMIT_DATA/RLIMIT_CPU via
++    # testing_util.reliability_guard().
++    global_cap = int(os.environ.get("LCB_JUDGE_GLOBAL_TIMEOUT_S", "600"))
++    n_tests = len(json.loads(sample["input_output"])["inputs"])
++    p.join(timeout=min((timeout + 1) * n_tests + 5, global_cap))
++
+     if p.is_alive():
+         p.kill()
++        p.join(timeout=10)
+     if not result:
+         in_outs = json.loads(sample["input_output"])
+         # consider that all tests failed
+         result = [[-1 for i in range(len(in_outs["inputs"]))]]
+         if debug:
+             print(f"global timeout")
++    # metadata_list is a Manager().list(): empty when the child was killed
++    # -- indexing it below raised IndexError (masked upstream as
++    # "TestRunnerError" with an unbound curr_res). Guard it explicitly.
++    if not metadata_list:
++        metadata_list.append(
++            {"error_code": -1, "error_message": "global timeout (capped)"}
++        )
++    # -----------------------------------------------------------------------
++
+     return result[0], metadata_list[0]
+ 
+ 
+diff --git lcb_runner/evaluation/testing_util.py lcb_runner/evaluation/testing_util.py
+index a80d009..30b1821 100644
+--- lcb_runner/evaluation/testing_util.py
++++ lcb_runner/evaluation/testing_util.py
+@@ -482,6 +482,45 @@ def reliability_guard(maximum_memory_bytes=None):
+     with caution.
+     """
+ 
++    # ---- opsd hardening (host OOM guard) ----------------------------------
++    # The rlimit block below was dead code: every caller invoked
++    # reliability_guard() without maximum_memory_bytes, so a model-generated
++    # submission could grow the judge child's heap without any bound
++    # (observed: 218G -> 1898G in 21 min, machine-wide OOM).
++    # The judge child is forked from a large parent (vLLM engine + dataset),
++    # so an ABSOLUTE rlimit would fire instantly on the inherited mappings.
++    # Instead we cap *new* heap growth: limit = current VmData + allowance.
++    # Env knobs (also read by compute_code_generation_metrics.py):
++    #   LCB_JUDGE_EXTRA_HEAP_GB  extra heap granted to the judge child (def 4)
++    #   LCB_JUDGE_CPU_S          CPU seconds before SIGXCPU (def global cap+60)
++    #   LCB_JUDGE_GLOBAL_TIMEOUT_S  wall-clock cap per generation (def 600)
++    try:
++        import os as _os
++        import resource as _res
++
++        _extra_gb = int(_os.environ.get("LCB_JUDGE_EXTRA_HEAP_GB", "4"))
++        if _extra_gb > 0:
++            _vm_data = 0
++            with open("/proc/self/status") as _fh:
++                for _ln in _fh:
++                    if _ln.startswith("VmData:"):
++                        _vm_data = int(_ln.split()[1]) << 10  # kB -> bytes
++                        break
++            _lim = _vm_data + (_extra_gb << 30)
++            _res.setrlimit(_res.RLIMIT_DATA, (_lim, _lim))
++        _cpu_cap = int(
++            _os.environ.get(
++                "LCB_JUDGE_CPU_S",
++                str(int(_os.environ.get("LCB_JUDGE_GLOBAL_TIMEOUT_S", "600")) + 60),
++            )
++        )
++        if _cpu_cap > 0:
++            _res.setrlimit(_res.RLIMIT_CPU, (_cpu_cap, _cpu_cap + 10))
++    except Exception:
++        # Never let the guard itself break judging.
++        pass
++    # -----------------------------------------------------------------------
++
+     if maximum_memory_bytes is not None:
+         import resource
+ 
+diff --git lcb_runner/evaluation/utils_execute.py lcb_runner/evaluation/utils_execute.py
+index 85d9a0e..849455f 100644
+--- lcb_runner/evaluation/utils_execute.py
++++ lcb_runner/evaluation/utils_execute.py
+@@ -199,6 +199,39 @@ def reliability_guard(maximum_memory_bytes=None):
+     with caution.
+     """
+ 
++    # ---- opsd hardening (host OOM guard) ----------------------------------
++    # Same fix as testing_util.reliability_guard: the rlimit block below was
++    # dead code (callers never passed maximum_memory_bytes). Cap *new* heap
++    # growth over the inherited VmData (the judge child is forked from a
++    # large vLLM parent, so absolute rlimits would fire instantly), plus a
++    # CPU cap. Env knobs: LCB_JUDGE_EXTRA_HEAP_GB (def 4), LCB_JUDGE_CPU_S
++    # (def LCB_JUDGE_GLOBAL_TIMEOUT_S + 60, itself def 600).
++    try:
++        import os as _os
++        import resource as _res
++
++        _extra_gb = int(_os.environ.get("LCB_JUDGE_EXTRA_HEAP_GB", "4"))
++        if _extra_gb > 0:
++            _vm_data = 0
++            with open("/proc/self/status") as _fh:
++                for _ln in _fh:
++                    if _ln.startswith("VmData:"):
++                        _vm_data = int(_ln.split()[1]) << 10  # kB -> bytes
++                        break
++            _lim = _vm_data + (_extra_gb << 30)
++            _res.setrlimit(_res.RLIMIT_DATA, (_lim, _lim))
++        _cpu_cap = int(
++            _os.environ.get(
++                "LCB_JUDGE_CPU_S",
++                str(int(_os.environ.get("LCB_JUDGE_GLOBAL_TIMEOUT_S", "600")) + 60),
++            )
++        )
++        if _cpu_cap > 0:
++            _res.setrlimit(_res.RLIMIT_CPU, (_cpu_cap, _cpu_cap + 10))
++    except Exception:
++        pass
++    # -----------------------------------------------------------------------
++
+     if maximum_memory_bytes is not None:
+         import resource
+ 

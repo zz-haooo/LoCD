@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Environments
+.env
+.venv/
+venv/
+
+# Site-specific paths (template: local.env.example)
+local.env
+
+# Default artifact root: data, checkpoints, logs, evaluation outputs
+/workspace/
+
+# Run outputs
+**/outputs/
+**/wandb/
+**/checkpoints/
+*.log
+core.[0-9]*
+
+# LiveCodeBench problem file (python -m locd.data.livecodebench download)
+third_party/livecodebench/code_generation_lite/
+lcb_outputs/
